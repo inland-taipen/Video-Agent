@@ -137,6 +137,21 @@ def _persona_or_404(persona_id: str) -> dict:
     return p
 
 
+def _public_voice_config(p: dict) -> dict:
+    return {k: v for k, v in db.jload(p["voice_config"], {}).items() if k != "clone"}
+
+
+def _voice_summary(p: dict) -> Optional[dict]:
+    """What the family sees about a cloned voice (never the provider ids or sample location)."""
+    clone = db.jload(p["voice_config"], {}).get("clone")
+    if not clone or p["voice_provider"] in ("browser", ""):
+        return None
+    prov = voices.get_voice(p["voice_provider"])
+    return {"provider": prov.name, "label": prov.label, "available": prov.available(),
+            "created_at": clone.get("created_at"), "created_by": clone.get("created_by_name"),
+            "source": clone.get("source"), "sample_seconds": clone.get("sample_seconds")}
+
+
 def _persona_out(p: dict, role: str) -> dict:
     counts = db.one(
         """SELECT (SELECT count(*) FROM memories WHERE persona_id = ?) AS memories,
@@ -148,7 +163,8 @@ def _persona_out(p: dict, role: str) -> dict:
         "id": p["id"], "name": p["name"], "born": p["born"], "passed": p["passed"], "bio": p["bio"],
         "language": p["language"], "has_photo": bool(p["photo_key"]), "is_demo": bool(p["is_demo"]),
         "style_profile": db.jload(p["style_profile"], {}),
-        "voice_provider": p["voice_provider"], "voice_config": db.jload(p["voice_config"], {}),
+        "voice_provider": p["voice_provider"], "voice_config": _public_voice_config(p),
+        "voice": _voice_summary(p),
         "role": role, "counts": counts, "updated_at": p["updated_at"],
     }
 
@@ -211,7 +227,11 @@ def patch_persona(persona_id: str, body: PersonaPatch, user: dict = CurrentUser)
     role = require_role(persona_id, user, "editor")
     fields = {k: v for k, v in body.model_dump(exclude_unset=True).items() if k != "voice_config"}
     if body.voice_config is not None:
-        fields["voice_config"] = json.dumps(body.voice_config)[:4000]
+        cfg = {k: v for k, v in body.voice_config.items() if k != "clone"}
+        existing = db.jload(_persona_or_404(persona_id)["voice_config"], {})
+        if existing.get("clone"):
+            cfg["clone"] = existing["clone"]
+        fields["voice_config"] = json.dumps(cfg)[:8000]
     if fields:
         fields["updated_at"] = db.now()
         db.update("personas", "id", persona_id, fields)
@@ -227,6 +247,7 @@ def delete_persona(persona_id: str, user: dict = CurrentUser):
         store.delete(r["storage_key"])
     if p["photo_key"]:
         store.delete(p["photo_key"])
+    _drop_clone(p)
     db.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
     return {"ok": True}
 
@@ -620,7 +641,149 @@ def speak(persona_id: str, body: SpeakBody, user: dict = CurrentUser):
     if provider.client_side:
         raise HTTPException(400, "This persona uses the browser voice")
     try:
-        audio, mime = provider.synthesize(body.text, db.jload(p["voice_config"], {}))
+        audio, mime = voices.synthesize_cached(provider, body.text, db.jload(p["voice_config"], {}))
     except ProviderError as exc:
-        raise HTTPException(502, str(exc))
+        raise HTTPException(502, f"The recreated voice is unavailable right now: {str(exc)[:200]}")
     return Response(audio, media_type=mime, headers={"X-AI-Generated": "true", "Cache-Control": "no-store"})
+
+
+# ── Recreated voice (voice cloning) ──────────────────────────────────────────
+# The owner picks a recording where the person speaks alone (or uploads a clean
+# clip), accepts the separate voice-clone consent, and we create the voice with
+# a cloning provider. Calls then speak with it; the frontend falls back to the
+# browser voice if the provider fails, so a call never goes silent.
+
+def _drop_clone(p: dict) -> None:
+    """Best-effort removal of a persona's cloned voice at the provider and its stored sample."""
+    clone = db.jload(p["voice_config"], {}).get("clone") or {}
+    if not clone:
+        return
+    voices.get_voice(clone.get("provider") or p["voice_provider"]).delete_clone(clone)
+    if clone.get("sample_key"):
+        try:
+            get_storage().delete(clone["sample_key"])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@router.get("/personas/{persona_id}/voice")
+def voice_status(persona_id: str, user: dict = CurrentUser):
+    require_role(persona_id, user, "listener")
+    p = _persona_or_404(persona_id)
+    prov = voices.clone_provider()
+    return {
+        "current": _voice_summary(p),
+        "can_clone": prov is not None,
+        "clone_provider": prov.name if prov else None,
+        "clone_provider_label": prov.label if prov else None,
+        "clone_provider_note": prov.free_note if prov else None,
+        "consent_text": VOICE_CLONE_CONSENT,
+        "candidates": [
+            {"id": r["id"], "title": r["title"], "duration_sec": r["duration_sec"], "speaker_mode": r["speaker_mode"]}
+            for r in db.all_rows(
+                """SELECT id, title, duration_sec, speaker_mode FROM recordings
+                   WHERE persona_id = ? AND source_type = 'audio' AND storage_key IS NOT NULL
+                   ORDER BY (speaker_mode = 'solo') DESC, created_at DESC""",
+                (persona_id,),
+            )
+        ],
+    }
+
+
+@router.post("/personas/{persona_id}/voice/clone")
+def clone_voice(
+    persona_id: str,
+    request: Request,
+    consent_accepted: bool = Form(...),
+    recording_id: Optional[str] = Form(None),
+    start: float = Form(0.0, ge=0, le=6 * 3600),
+    seconds: float = Form(30.0, ge=8, le=60),
+    provider: str = Form("", max_length=20),
+    file: Optional[UploadFile] = File(None),
+    user: dict = CurrentUser,
+):
+    from .providers.voice_sample import SampleError, make_sample
+
+    require_role(persona_id, user, "owner")
+    p = _persona_or_404(persona_id)
+    if not consent_accepted:
+        raise HTTPException(400, "Please confirm the voice consent before recreating their voice")
+    prov = voices.clone_provider(provider)
+    if prov is None:
+        raise HTTPException(503, "Voice cloning isn't set up on this server yet (add FISH_AUDIO_API_KEY or INWORLD_API_KEY).")
+
+    import tempfile
+    from pathlib import Path
+
+    tmp_dir = tempfile.TemporaryDirectory()
+    try:
+        if file is not None and file.filename:
+            if not AUDIO_TYPES.match(file.content_type or ""):
+                raise HTTPException(400, "Upload an audio file (MP3, WAV, M4A, WebM…)")
+            try:
+                raw = read_upload_limited(file, 25 * 1024 * 1024)
+            except ValueError:
+                raise HTTPException(413, "That file is too large — please upload under 25 MB")
+            src = Path(tmp_dir.name) / ("upload" + (Path(file.filename).suffix or ".audio"))
+            src.write_bytes(raw)
+            source = {"kind": "upload", "title": file.filename[:120]}
+        elif recording_id:
+            r = db.one("SELECT * FROM recordings WHERE id = ? AND persona_id = ?", (recording_id, persona_id))
+            if not r or not r["storage_key"]:
+                raise HTTPException(404, "Recording not found, or it has no audio")
+            src = get_storage().local_path(r["storage_key"])
+            source = {"kind": "recording", "recording_id": r["id"], "title": r["title"]}
+        else:
+            raise HTTPException(400, "Choose a recording or upload a clip of them speaking")
+
+        try:
+            sample = make_sample(src, start, seconds)
+        except SampleError as exc:
+            raise HTTPException(400, str(exc))
+    finally:
+        tmp_dir.cleanup()
+
+    # A transcript of the exact sample improves cloning quality (optional).
+    sample_text = ""
+    try:
+        sample_text = transcribe_bytes_quick(sample, "sample.wav", (p["language"] or "")[:2] or None).text.strip()
+    except Exception:  # noqa: BLE001 — cloning still works without it
+        pass
+
+    try:
+        data = prov.clone(sample, f"{p['name']} (family legacy)", sample_text, p["language"] or "")
+    except ProviderError as exc:
+        raise HTTPException(502, f"The voice service couldn't create the voice: {str(exc)[:200]}")
+
+    import io
+    sample_key = make_key(persona_id, "voice", "sample.wav")
+    get_storage().put(sample_key, io.BytesIO(sample))
+
+    _drop_clone(p)  # replace any previous voice
+    ts = db.now()
+    cfg = {k: v for k, v in db.jload(p["voice_config"], {}).items() if k != "clone"}
+    cfg["clone"] = {**data, "provider": prov.name, "sample_key": sample_key, "sample_text": sample_text[:2000],
+                    "sample_seconds": round(len(sample) / (24000 * 2), 1), "source": source,
+                    "created_at": ts, "created_by": user["id"], "created_by_name": user["name"]}
+    relationship = engine.relationship_of(persona_id, user["id"]) or "family member"
+    with db.tx() as c:
+        c.execute("UPDATE personas SET voice_provider = ?, voice_config = ?, updated_at = ? WHERE id = ?",
+                  (prov.name, json.dumps(cfg), ts, persona_id))
+        c.execute(
+            "INSERT INTO consents (id, persona_id, user_id, kind, relationship, statement, ip, user_agent, accepted_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (db.new_id(), persona_id, user["id"], "voice_clone", relationship, VOICE_CLONE_CONSENT,
+             request.client.host if request.client else None, request.headers.get("user-agent", "")[:300], ts),
+        )
+    return _persona_out(_persona_or_404(persona_id), "owner")
+
+
+@router.delete("/personas/{persona_id}/voice")
+def remove_voice(persona_id: str, user: dict = CurrentUser):
+    """Delete the recreated voice everywhere and go back to the browser voice."""
+    require_role(persona_id, user, "owner")
+    p = _persona_or_404(persona_id)
+    _drop_clone(p)
+    cfg = {k: v for k, v in db.jload(p["voice_config"], {}).items() if k != "clone"}
+    db.update("personas", "id", persona_id,
+              {"voice_provider": "browser", "voice_config": json.dumps(cfg), "updated_at": db.now()})
+    return _persona_out(_persona_or_404(persona_id), "owner")

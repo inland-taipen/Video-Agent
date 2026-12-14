@@ -114,3 +114,18 @@ export class BrowserTextToSpeech implements TextToSpeechProvider {
     this.finish();
   }
 }
+
+/** Speak one piece of text and resolve when it ends (used as a fallback by the server voice). */
+export function speakOnce(text: string, lang: string, settings: BrowserVoiceSettings = {}): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof speechSynthesis === 'undefined' || !text.trim()) { resolve(); return; }
+    const u = new SpeechSynthesisUtterance(text.replace(/[*_#`]/g, '').trim());
+    const v = pickVoice(lang, settings.voiceURI);
+    if (v) u.voice = v;
+    u.lang = v?.lang || lang;
+    u.rate = settings.rate ?? 0.92;
+    u.pitch = settings.pitch ?? 0.95;
+    u.onend = u.onerror = () => resolve();
+    speechSynthesis.speak(u);
+  });
+}

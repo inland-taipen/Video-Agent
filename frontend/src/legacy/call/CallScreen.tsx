@@ -72,7 +72,7 @@ export function CallScreen({ persona, caps, onClose }: { persona: Persona; caps:
         <button className="lg-call__icon" onClick={() => { call.end(); onClose(); }} aria-label="Back to profile"><ArrowLeft size={20} /></button>
         <div className="lg-call__disclosure">
           <ShieldCheck size={15} />
-          <span>AI recreation — not the real {firstName}{syntheticVoice ? ' · computer voice, not theirs' : ' · AI-generated voice'}</span>
+          <span>AI recreation — not the real {firstName}{syntheticVoice ? ' · computer voice, not theirs' : ' · AI-recreated voice'}</span>
         </div>
         <button className="lg-call__icon" onClick={() => setShowSettings((s) => !s)} aria-label="Call settings" disabled={inCall && phase === 'connecting'}>
           <Settings size={20} />
@@ -164,7 +164,9 @@ function PreCall({ persona, caps, prefs, onStart }: { persona: Persona; caps: Ca
       <ul>
         <li>You’ll be talking with an <strong>AI recreation</strong> built from {persona.counts.memories} recorded {persona.counts.memories === 1 ? 'memory' : 'memories'} — not the real {firstName}.</li>
         <li>It only shares what was recorded and will tell you when it doesn’t know. It can still make mistakes.</li>
-        <li>The voice is a <strong>temporary computer voice</strong>, not {firstName}’s own voice.</li>
+        {persona.voice_provider === 'browser'
+          ? <li>The voice is a <strong>temporary computer voice</strong>, not {firstName}’s own voice.</li>
+          : <li>The voice is an <strong>AI recreation of {firstName}’s voice</strong>, made from a recording. It is not really them speaking.</li>}
         <li>Tap <em>Play original</em> on any answer’s sources to hear the real recording.</li>
       </ul>
       {noMemories && <p className="lg-call__notice">No memories yet — upload a recording first for meaningful answers.</p>}

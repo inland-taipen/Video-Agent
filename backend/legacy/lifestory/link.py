@@ -345,7 +345,7 @@ def story_speak(token: str, body: StoryMessage):
     if provider.client_side:
         raise HTTPException(400, "This persona uses the browser voice")
     try:
-        audio, mime = provider.synthesize(body.text, db.jload(p["voice_config"], {}))
+        audio, mime = core.voices.synthesize_cached(provider, body.text, db.jload(p["voice_config"], {}))
     except ProviderError as exc:
-        raise HTTPException(502, str(exc))
+        raise HTTPException(502, f"The recreated voice is unavailable right now: {str(exc)[:200]}")
     return Response(audio, media_type=mime, headers={"X-AI-Generated": "true", "Cache-Control": "no-store"})

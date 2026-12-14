@@ -329,3 +329,8 @@
   .lg-transcript, .lg-sheet, .lg-sheet--settings { left: 12px; right: 12px; width: auto; top: 64px; bottom: 110px; }
   .lg-sheet { bottom: auto; }
 }
+
+/* Recreated voice (voice cloning) */
+.lg-voice-form { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--lg-line); }
+.lg-voice-form h4 { margin: 0; font-size: 1rem; }
+.lg-warn-text { color: var(--lg-warn); }

@@ -3,9 +3,10 @@ import React, { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api, Capabilities, Persona } from '../../api';
 import { go } from '../../nav';
-import { ErrorNote, StatusPill } from '../common';
+import { ErrorNote } from '../common';
+import { VoiceSection } from '../VoiceSection';
 
-export function AboutTab({ persona, caps }: { persona: Persona; caps: Capabilities | null }) {
+export function AboutTab({ persona, caps, onChanged }: { persona: Persona; caps: Capabilities | null; onChanged: () => void }) {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
   const style = persona.style_profile;
@@ -28,17 +29,7 @@ export function AboutTab({ persona, caps }: { persona: Persona; caps: Capabiliti
         ) : <p className="lg-muted">No consent records.</p>}
       </section>
 
-      <section className="lg-card">
-        <h3>Voice</h3>
-        <p>Current voice: <strong>temporary browser voice</strong> <StatusPill status="working" /> — a computer voice, not {persona.name.split(' ')[0]}’s own.</p>
-        <p>Recreating their real voice: <StatusPill status="deferred" /></p>
-        <p className="lg-small lg-muted">
-          Voice cloning needs a paid voice provider (for example ElevenLabs Instant Voice Cloning), clean recordings of only their voice,
-          and a separate recorded consent from an authorised family member. The app is ready for it: the voice is a pluggable provider,
-          and every reply already records which memories it used.
-        </p>
-        {caps && <p className="lg-small lg-muted lg-consent-text">Consent that will be required: “{caps.consent_text.voice_clone}”</p>}
-      </section>
+      <VoiceSection persona={persona} onChanged={onChanged} />
 
       <section className="lg-card">
         <h3>How they speak</h3>

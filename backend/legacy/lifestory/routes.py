@@ -343,11 +343,17 @@ def resume_pending() -> None:
     Background + never raises, so a bad DATABASE_URL can't block app startup.
     """
     def _go() -> None:
-        try:
-            db.execute("UPDATE biographies SET status = 'failed', status_detail = ? WHERE status = 'generating'",
-                       ("Interrupted by a server restart — please generate again.",))
-        except Exception as exc:  # noqa: BLE001
-            print(f"  [WARN] Legacy: could not reset interrupted biographies — database unreachable? {exc!s:.300}")
+        import time
+        for attempt in range(5):
+            try:
+                db.execute("UPDATE biographies SET status = 'failed', status_detail = ? WHERE status = 'generating'",
+                           ("Interrupted by a server restart — please generate again.",))
+                break
+            except Exception as exc:  # noqa: BLE001
+                if attempt < 4:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                print(f"  [WARN] Legacy: could not reset interrupted biographies — database unreachable? {exc!s:.300}")
     threading.Thread(target=_go, daemon=True, name="lifestory-resume").start()
 
 

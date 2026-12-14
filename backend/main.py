@@ -91,6 +91,10 @@ def _limit_for(method: str, path: str):
             return bucket, per_min
     if path.startswith("/api/legacy/story/") and path.endswith("/stt"):
         return "stt", 40
+    if path.startswith("/api/legacy/") and path.endswith("/voice/clone"):
+        return "voice-clone", 5
+    if path.startswith("/api/legacy/") and path.endswith("/speak"):
+        return "speak", 150  # one request per sentence of a reply
     return None
 
 

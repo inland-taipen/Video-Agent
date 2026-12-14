@@ -47,11 +47,17 @@ def resume_pending() -> None:
     stop the whole app (and the Stories product) from starting.
     """
     def _go() -> None:
-        try:
-            for r in db.all_rows("SELECT id FROM recordings WHERE status NOT IN ('ready','failed','needs_transcript')"):
-                enqueue(r["id"])
-        except Exception as exc:  # noqa: BLE001
-            print(f"  [WARN] Legacy: could not resume pending recordings — database unreachable? {exc!s:.300}")
+        import time
+        for attempt in range(5):
+            try:
+                for r in db.all_rows("SELECT id FROM recordings WHERE status NOT IN ('ready','failed','needs_transcript')"):
+                    enqueue(r["id"])
+                break
+            except Exception as exc:  # noqa: BLE001
+                if attempt < 4:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                print(f"  [WARN] Legacy: could not resume pending recordings — database unreachable? {exc!s:.300}")
     threading.Thread(target=_go, daemon=True, name="legacy-resume").start()
 
 

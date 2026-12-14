@@ -16,7 +16,7 @@ export function createListener(mode: ListenMode, lang: string, mic: MicMeter): S
 }
 
 export function createVoice(personaId: string, provider: string, lang: string, settings: BrowserVoiceSettings): TextToSpeechProvider {
-  if (provider && provider !== 'browser') return new ServerTextToSpeech(personaId, provider);
+  if (provider && provider !== 'browser') return new ServerTextToSpeech(personaId, provider, lang, settings);
   return new BrowserTextToSpeech(lang, settings);
 }
 

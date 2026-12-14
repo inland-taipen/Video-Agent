@@ -104,7 +104,7 @@ export function PersonaProfile({ id, tab, inCall, caps, user }: Props) {
         {tab === 'lifestory' && <LifeStoryTab persona={p} />}
         {tab === 'family' && <FamilyTab persona={p} user={user} />}
         {tab === 'history' && <HistoryTab persona={p} />}
-        {tab === 'about' && <AboutTab persona={p} caps={caps} />}
+        {tab === 'about' && <AboutTab persona={p} caps={caps} onChanged={load} />}
       </div>
     </div>
   );

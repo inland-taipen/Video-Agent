@@ -14,6 +14,8 @@ export interface Persona {
   id: string; name: string; born: string | null; passed: string | null; bio: string; language: string;
   has_photo: boolean; is_demo: boolean; style_profile: StyleProfile;
   voice_provider: string; voice_config: Record<string, unknown>; role: Role;
+  /** Set when the family recreated their voice (voice cloning). */
+  voice?: VoiceSummary | null;
   counts: { memories: number; recordings: number; processing: number }; updated_at: string;
   people?: { name: string; relationship: string; mentions: number }[];
   consents?: { kind: string; relationship: string; accepted_at: string; given_by: string }[];
@@ -39,6 +41,17 @@ export interface Memory {
   score?: number | null; relevant?: boolean | null; created_at: string;
 }
 
+export interface VoiceSummary {
+  provider: string; label: string; available: boolean; created_at: string | null; created_by: string | null;
+  source: { kind: 'recording' | 'upload'; title: string; recording_id?: string } | null; sample_seconds: number | null;
+}
+
+export interface VoiceStatus {
+  current: VoiceSummary | null; can_clone: boolean; clone_provider: string | null; clone_provider_label: string | null;
+  clone_provider_note: string | null; consent_text: string;
+  candidates: { id: string; title: string; duration_sec: number | null; speaker_mode: string }[];
+}
+
 export interface Member { email: string | null; role: Role; relationship: string; joined: number; name: string | null }
 
 export interface Capabilities {
@@ -46,7 +59,7 @@ export interface Capabilities {
   chat_llm: { providers: string[]; status: string };
   extraction_llm: { providers: string[] };
   embeddings: { model: string; status: string };
-  voices: { name: string; label: string; client_side: boolean; status: string; available: boolean }[];
+  voices: { name: string; label: string; client_side: boolean; status: string; available: boolean; can_clone?: boolean; note?: string }[];
   storage: { backend: string }; database: { backend: string };
   consent_text: { persona: string; voice_clone: string };
 }
@@ -203,6 +216,10 @@ export const api = {
   generateBiography: (pid: string) => req<Biography>('POST', `/personas/${pid}/biography`),
   biography: (pid: string) => req<Biography>('GET', `/personas/${pid}/biography`),
   deleteBiography: (bid: string) => req('DELETE', `/biographies/${bid}`),
+
+  voiceStatus: (pid: string) => req<VoiceStatus>('GET', `/personas/${pid}/voice`),
+  cloneVoice: (pid: string, form: FormData) => req<Persona>('POST', `/personas/${pid}/voice/clone`, form),
+  removeVoice: (pid: string) => req<Persona>('DELETE', `/personas/${pid}/voice`),
 
   storyLink: (pid: string) => req<{ active: boolean; created_at: string | null }>('GET', `/personas/${pid}/story-link`),
   createStoryLink: (pid: string) => req<{ token: string; created_at: string }>('POST', `/personas/${pid}/story-link`),
