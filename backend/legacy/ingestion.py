@@ -41,9 +41,18 @@ def enqueue(recording_id: str) -> None:
 
 
 def resume_pending() -> None:
-    """Re-queue work interrupted by a server restart."""
-    for r in db.all_rows("SELECT id FROM recordings WHERE status NOT IN ('ready','failed','needs_transcript')"):
-        enqueue(r["id"])
+    """Re-queue work interrupted by a server restart.
+
+    Runs in the background and never raises: an unreachable database must not
+    stop the whole app (and the Stories product) from starting.
+    """
+    def _go() -> None:
+        try:
+            for r in db.all_rows("SELECT id FROM recordings WHERE status NOT IN ('ready','failed','needs_transcript')"):
+                enqueue(r["id"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [WARN] Legacy: could not resume pending recordings — database unreachable? {exc!s:.300}")
+    threading.Thread(target=_go, daemon=True, name="legacy-resume").start()
 
 
 def _run(recording_id: str) -> None:

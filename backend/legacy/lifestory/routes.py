@@ -338,9 +338,17 @@ def delete_biography(bio_id: str, user: dict = CurrentUser):
 
 
 def resume_pending() -> None:
-    """Biographies interrupted by a restart can't resume mid-generation: mark them failed."""
-    db.execute("UPDATE biographies SET status = 'failed', status_detail = ? WHERE status = 'generating'",
-               ("Interrupted by a server restart — please generate again.",))
+    """Biographies interrupted by a restart can't resume mid-generation: mark them failed.
+
+    Background + never raises, so a bad DATABASE_URL can't block app startup.
+    """
+    def _go() -> None:
+        try:
+            db.execute("UPDATE biographies SET status = 'failed', status_detail = ? WHERE status = 'generating'",
+                       ("Interrupted by a server restart — please generate again.",))
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [WARN] Legacy: could not reset interrupted biographies — database unreachable? {exc!s:.300}")
+    threading.Thread(target=_go, daemon=True, name="lifestory-resume").start()
 
 
 router.on_startup.append(resume_pending)
