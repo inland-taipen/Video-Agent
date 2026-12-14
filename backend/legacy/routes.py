@@ -15,7 +15,7 @@ from .providers import embeddings as emb
 from .providers import voice as voices
 from .providers.http import ProviderError
 from .providers.llm import providers as llm_providers
-from .providers.stt import STTUnavailable, get_stt, transcribe_bytes_quick
+from .providers.stt import STTUnavailable, get_stt, read_upload_limited, transcribe_bytes_quick
 from .retrieval import load_memories, public_memory, search
 from .storage import get_storage, make_key
 
@@ -586,10 +586,14 @@ def get_conversation(cid: str, user: dict = CurrentUser):
 # ── Speech helpers for the live call ────────────────────────────────────────
 
 @router.post("/stt")
-async def speech_to_text(file: UploadFile = File(...), language: Optional[str] = Form(None), user: dict = CurrentUser):
-    """Server-side STT for one spoken turn (used by the 'Whisper' listening mode)."""
-    data = await file.read()
-    if len(data) > 20 * 1024 * 1024:
+def speech_to_text(file: UploadFile = File(...), language: Optional[str] = Form(None), user: dict = CurrentUser):
+    """Server-side STT for one spoken turn (used by the 'Whisper' listening mode).
+
+    Sync on purpose: FFmpeg + the Groq call block, so FastAPI runs this in its threadpool.
+    """
+    try:
+        data = read_upload_limited(file, 20 * 1024 * 1024)
+    except ValueError:
         raise HTTPException(413, "Audio clip too long")
     try:
         t = transcribe_bytes_quick(data, file.filename or "turn.webm", language)

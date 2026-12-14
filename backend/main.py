@@ -16,18 +16,20 @@ import os
 import shutil
 import tempfile
 import threading
+import time
+from collections import defaultdict, deque
 import uuid
 from pathlib import Path
 from typing import Dict, Optional
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from gtts import gTTS
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from compiler import compile_video
 from image_gen import fetch_scene_image
@@ -48,6 +50,71 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# ── Abuse protection for endpoints that spend paid API credits ──────────────
+# They need no login (the Stories tool is public), so cap requests per client IP.
+# Limits sit far above what one person's story run uses; they stop scripted abuse.
+_RATE_LIMITS = [  # (path prefix, bucket, requests per minute)
+    ("/api/llm", "llm", 60),
+    ("/api/veo", "veo", 12),
+    ("/api/image", "image", 80),
+    ("/api/imagen", "image", 80),
+    ("/api/hf-image", "image", 80),
+    ("/api/flux-image", "image", 80),
+    ("/api/horde-image", "image", 80),
+    ("/api/leonardo-image", "image", 80),
+    ("/api/gemini-image", "image", 80),
+    ("/api/tts", "tts", 60),
+    ("/api/transcribe", "stt", 10),
+    ("/api/legacy/stt", "stt", 40),
+    ("/api/export", "export", 6),
+]
+_hits: Dict[tuple, deque] = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def _client_ip(request: Request) -> str:
+    # Render sits behind Cloudflare, which overwrites CF-Connecting-IP with the real
+    # visitor address, so it can't be spoofed. X-Forwarded-For's first entry can be
+    # (clients may send their own), so it's only a fallback for other hosts.
+    for h in ("cf-connecting-ip", "true-client-ip"):
+        if request.headers.get(h):
+            return request.headers[h].strip()
+    fwd = request.headers.get("x-forwarded-for", "")
+    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
+
+
+def _limit_for(method: str, path: str):
+    if method != "POST" and not path.startswith("/api/image"):
+        return None  # status polling, downloads and audio fetches are free
+    for prefix, bucket, per_min in _RATE_LIMITS:
+        if path == prefix or path.startswith(prefix + "/") or path.startswith(prefix + "?"):
+            return bucket, per_min
+    if path.startswith("/api/legacy/story/") and path.endswith("/stt"):
+        return "stt", 40
+    return None
+
+
+@app.middleware("http")
+async def _rate_limit_middleware(request: Request, call_next):
+    lim = _limit_for(request.method, request.url.path)
+    if lim:
+        bucket, per_min = lim
+        key, now = (_client_ip(request), bucket), time.monotonic()
+        with _hits_lock:
+            q = _hits[key]
+            while q and now - q[0] > 60:
+                q.popleft()
+            if len(q) >= per_min:
+                retry = int(60 - (now - q[0])) + 1
+                return JSONResponse({"detail": "Too many requests — please wait a minute and try again."},
+                                    status_code=429, headers={"Retry-After": str(retry)})
+            q.append(now)
+            if len(_hits) > 10_000:  # drop idle clients so the table can't grow forever
+                for k in [k for k, v in _hits.items() if not v or now - v[-1] > 60]:
+                    del _hits[k]
+    return await call_next(request)
+
+
 FFMPEG_BIN = shutil.which("ffmpeg") or "ffmpeg"
 EXPORT_DIR = Path(os.getenv("EXPORT_DIR", "outputs/exports"))
 EXPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -57,7 +124,29 @@ TTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # In-memory job store (fine for single-process server)
 _jobs: Dict[str, ExportStatus] = {}
+_job_created: Dict[str, float] = {}
+_job_hash: Dict[str, str] = {}  # task_id → storyboard hash, to reuse an in-flight render
 _job_lock = threading.Lock()
+# One FFmpeg render at a time: two at once can exceed a small instance's RAM.
+_render_slot = threading.Semaphore(1)
+EXPORT_TTL_S = int(os.getenv("EXPORT_TTL_SECONDS", str(6 * 3600)))
+
+
+def _cleanup_exports() -> None:
+    """Forget finished jobs and delete their MP4s after EXPORT_TTL_S."""
+    now = time.time()
+    with _job_lock:
+        for tid in [t for t, ts in _job_created.items()
+                    if now - ts > EXPORT_TTL_S and _jobs.get(t) and _jobs[t].status in ("completed", "failed")]:
+            _jobs.pop(tid, None)
+            _job_created.pop(tid, None)
+            _job_hash.pop(tid, None)
+    for f in EXPORT_DIR.glob("*.mp4"):
+        try:
+            if now - f.stat().st_mtime > EXPORT_TTL_S:
+                f.unlink()
+        except OSError:
+            pass
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -93,9 +182,11 @@ async def health():
 # key stays on the server.
 
 class LLMRequest(BaseModel):
-    prompt: str
+    prompt: str = Field(min_length=1, max_length=120_000)
     json_mode: bool = True
-    model: str = "gemini-3.1-flash-lite"
+    # Accepted for compatibility but ignored: the server picks the model, so a
+    # visitor can't point this public endpoint at an expensive one.
+    model: str = Field(default="", max_length=80)
 
 
 def _call_gemini(prompt: str, model: str, json_mode: bool, key: str):
@@ -211,7 +302,7 @@ def llm_proxy(req: LLMRequest):
     # 3. Gemini — last resort
     if gemini_key:
         try:
-            text = _call_gemini(req.prompt, req.model, req.json_mode, gemini_key)
+            text = _call_gemini(req.prompt, os.getenv("GEMINI_TEXT_MODEL", "gemini-3.1-flash-lite"), req.json_mode, gemini_key)
             if text:
                 print(f"  [WARN] Using Gemini fallback")
                 return {"text": text, "provider": "gemini"}
@@ -292,7 +383,7 @@ def validate_story(req: ValidateRequest):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @app.get("/api/image")
-async def generate_image(prompt: str, seed: int = 42, width: int = 1024, height: int = 576):
+def generate_image(prompt: str, seed: int = 42, width: int = 1024, height: int = 576):
     if not prompt.strip():
         raise HTTPException(400, "prompt is empty")
     width = max(256, min(width, 1920))
@@ -316,7 +407,7 @@ class ImagenRequest(BaseModel):
     mode: str = "animated"
 
 @app.post("/api/imagen")
-async def imagen_generate(req: ImagenRequest):
+def imagen_generate(req: ImagenRequest):
     if not req.prompt.strip():
         raise HTTPException(400, "prompt is empty")
     try:
@@ -342,7 +433,7 @@ class HFImageRequest(BaseModel):
 
 
 @app.post("/api/hf-image")
-async def hf_image_generate(req: HFImageRequest):
+def hf_image_generate(req: HFImageRequest):
     """Generate via HuggingFace FLUX.1-schnell (free, uses existing HF_TOKEN).
     Enhances prompt with style-specific keywords for best results.
     Returns 503 if HF_TOKEN is not set.
@@ -420,7 +511,7 @@ def _call_flux(prompt: str, key: str, model: str, seed: int) -> bytes:
 
 
 @app.post("/api/flux-image")
-async def flux_image_generate(req: FluxImageRequest):
+def flux_image_generate(req: FluxImageRequest):
     """Generate a high-quality image via FLUX.1 (fal.ai).
 
     Uses FAL_API_KEY from env. Falls back to Gemini → HF/Pollinations.
@@ -581,7 +672,7 @@ def _call_stable_horde(prompt: str, key: str, models: list, seed: int) -> bytes:
 
 
 @app.post("/api/horde-image")
-async def horde_image_generate(req: HordeImageRequest):
+def horde_image_generate(req: HordeImageRequest):
     """Generate via Stable Horde (free community GPU pool).
     Returns 503 if no key is set or all providers fail — lets the
     frontend waterfall continue to Leonardo / Gemini / Pollinations.
@@ -683,7 +774,7 @@ def _call_leonardo(prompt: str, key: str, model_id: str, seed: int) -> bytes:
 
 
 @app.post("/api/leonardo-image")
-async def leonardo_image_generate(req: LeonardoImageRequest):
+def leonardo_image_generate(req: LeonardoImageRequest):
     """Generate via Leonardo AI (150 free/day). Routes anime to Anime XL,
     cinematic to Kino XL, everything else to Phoenix 1.0.
     Falls back: FLUX -> Gemini -> Pollinations.
@@ -822,7 +913,7 @@ def _call_gemini_image(prompt: str, key: str, model: str) -> bytes:
 
 
 @app.post("/api/gemini-image")
-async def gemini_image_generate(req: GeminiImageRequest):
+def gemini_image_generate(req: GeminiImageRequest):
     """Generate an image via Gemini's image model.
 
     Applies a mode-specific prompt prefix to enforce style:
@@ -957,8 +1048,13 @@ def _poll_veo_job(op_name: str, key: str, timeout_s: int = 360) -> bytes:
 
         if done:
             # Extract video bytes from response
+            if data.get("error"):
+                raise RuntimeError(f"Veo failed: {str(data['error'])[:300]}")
             response = data.get("response", {})
-            generated = response.get("generatedSamples") or response.get("generated_videos", [])
+            # Gemini API nests results under generateVideoResponse; Vertex puts them at the top.
+            gvr = response.get("generateVideoResponse") or {}
+            generated = (gvr.get("generatedSamples") or response.get("generatedSamples")
+                         or response.get("generated_videos", []))
 
             # Try generatedSamples path (Vertex-style)
             if generated:
@@ -970,12 +1066,12 @@ def _poll_veo_job(op_name: str, key: str, timeout_s: int = 360) -> bytes:
                         return _b64.b64decode(b64)
                     uri = video.get("uri", "")
                     if uri.startswith("http"):
-                        vr = _req.get(uri, timeout=60)
+                        vr = _req.get(uri, headers={"x-goog-api-key": key}, timeout=120, allow_redirects=True)
                         vr.raise_for_status()
                         return vr.content
                 elif isinstance(video, str):
                     if video.startswith("http"):
-                        vr = _req.get(video, timeout=60)
+                        vr = _req.get(video, headers={"x-goog-api-key": key}, timeout=120, allow_redirects=True)
                         vr.raise_for_status()
                         return vr.content
                     # Possibly base64
@@ -999,7 +1095,7 @@ def _poll_veo_job(op_name: str, key: str, timeout_s: int = 360) -> bytes:
 
 
 @app.post("/api/veo")
-async def veo_generate(req: VeoRequest):
+def veo_generate(req: VeoRequest):
     """Generate a short video clip via Google Veo 3.
 
     Uses GEMINI_IMAGE_KEY preferred, falls back to GEMINI_API_KEY.
@@ -1092,7 +1188,7 @@ async def tts_audio(fname: str):
 
 def _storyboard_hash(request: ExportRequest) -> str:
     payload = json.dumps(
-        [f.dict() for f in request.frames],
+        {"frames": [f.model_dump() for f in request.frames], "title": request.title},
         sort_keys=True, default=str
     )
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
@@ -1102,19 +1198,23 @@ def _run_compilation(task_id: str, request: ExportRequest, out_path: Path) -> No
     def progress(pct: int, msg: str):
         with _job_lock:
             job = _jobs[task_id]
-            job.progress = pct
+            job.progress = min(pct, 99)  # 100 only once the file is in place, below
             job.message = msg
-            if pct >= 100:
-                job.status = "completed"
-                job.download_url = f"/api/export/download/{task_id}"
-            else:
-                job.status = "running"
-
-    with _job_lock:
-        _jobs[task_id].status = "running"
+            job.status = "running"
 
     try:
-        compile_video(request, out_path, FFMPEG_BIN, progress)
+        with _render_slot:  # waits here (status stays "queued") while another export renders
+            with _job_lock:
+                _jobs[task_id].status = "running"
+                _jobs[task_id].message = "Starting…"
+            tmp_path = out_path.with_suffix(".part.mp4")
+            compile_video(request, tmp_path, FFMPEG_BIN, progress)
+            tmp_path.replace(out_path)  # only a complete file ever appears under the cache name
+        with _job_lock:
+            job = _jobs[task_id]
+            job.progress = 100
+            job.status = "completed"
+            job.download_url = f"/api/export/download/{task_id}"
     except Exception as exc:
         with _job_lock:
             job = _jobs[task_id]
@@ -1130,7 +1230,9 @@ async def export_video(request: ExportRequest, background_tasks: BackgroundTasks
     if not request.frames:
         raise HTTPException(400, "frames list is empty")
 
-    sb_hash = request.storyboard_hash or _storyboard_hash(request)
+    _cleanup_exports()
+    # Always hash server-side: a client-sent hash is only a filename we'd trust blindly.
+    sb_hash = _storyboard_hash(request)
     cached_path = EXPORT_DIR / f"{sb_hash}.mp4"
 
     # Cache hit
@@ -1145,15 +1247,25 @@ async def export_video(request: ExportRequest, background_tasks: BackgroundTasks
         )
         with _job_lock:
             _jobs[task_id] = status
+            _job_created[task_id] = time.time()
         return status
 
-    # New job
+    # Same storyboard already rendering? Hand back that job instead of starting another.
+    with _job_lock:
+        for tid, h in _job_hash.items():
+            j = _jobs.get(tid)
+            if h == sb_hash and j and j.status in ("queued", "running"):
+                return j
+
+    # New job — render straight to the hash name so the next identical export is a cache hit
     task_id = str(uuid.uuid4())
-    out_path = EXPORT_DIR / f"{task_id}.mp4"
+    out_path = cached_path
 
     job = ExportStatus(task_id=task_id, status="queued", progress=0, message="Queued…")
     with _job_lock:
         _jobs[task_id] = job
+        _job_created[task_id] = time.time()
+        _job_hash[task_id] = sb_hash
 
     background_tasks.add_task(_run_compilation, task_id, request, out_path)
     return job
@@ -1177,15 +1289,16 @@ async def export_download(task_id: str):
     if job.status != "completed":
         raise HTTPException(400, f"Job not completed (status={job.status})")
 
-    # Cached file path uses hash prefix
+    # Renders are written under their storyboard hash (see export_video)
     if task_id.startswith("cached_"):
         sb_hash = task_id[len("cached_"):]
-        out_path = EXPORT_DIR / f"{sb_hash}.mp4"
     else:
-        out_path = EXPORT_DIR / f"{task_id}.mp4"
+        with _job_lock:
+            sb_hash = _job_hash.get(task_id, "")
+    out_path = EXPORT_DIR / f"{sb_hash}.mp4"
 
-    if not out_path.exists():
-        raise HTTPException(404, "Video file not found on disk")
+    if not sb_hash or not out_path.exists():
+        raise HTTPException(404, "Video file not found — it may have expired; please export again")
 
     return FileResponse(
         str(out_path),
@@ -1201,14 +1314,15 @@ async def export_download(task_id: str):
 from fastapi import File, UploadFile  # noqa: E402
 
 from legacy.providers.http import ProviderError as _ProviderError  # noqa: E402
-from legacy.providers.stt import STTUnavailable as _STTUnavailable, transcribe_bytes_quick  # noqa: E402
+from legacy.providers.stt import STTUnavailable as _STTUnavailable, read_upload_limited, transcribe_bytes_quick  # noqa: E402
 
 
 @app.post("/api/transcribe")
-async def transcribe(file: UploadFile = File(...)):
-    data = await file.read()
-    if len(data) > 100 * 1024 * 1024:
-        raise HTTPException(413, "Audio file too large (max 100 MB)")
+def transcribe(file: UploadFile = File(...)):
+    try:
+        data = read_upload_limited(file, 25 * 1024 * 1024)
+    except ValueError:
+        raise HTTPException(413, "Audio file too large (max 25 MB)")
     try:
         t = transcribe_bytes_quick(data, file.filename or "audio.webm")
     except _STTUnavailable as exc:
@@ -1243,7 +1357,19 @@ _FRONTEND_DIST_DEV = Path(__file__).parent.parent / "frontend" / "dist"  # legac
 _dist = _FRONTEND_DIST if _FRONTEND_DIST.exists() else (_FRONTEND_DIST_DEV if _FRONTEND_DIST_DEV.exists() else None)
 if _dist:
     print(f"  [INFO] Serving frontend from {_dist}")
-    app.mount("/", StaticFiles(directory=str(_dist), html=True), name="frontend")
+    class _FrontendFiles(StaticFiles):
+        """Vite puts a content hash in every /assets filename, so those can be cached
+        for a year; index.html must always be re-checked so new deploys show up."""
+
+        async def get_response(self, path, scope):
+            resp = await super().get_response(path, scope)
+            if path.startswith("assets/") and resp.status_code == 200:
+                resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            elif resp.status_code == 200:
+                resp.headers["Cache-Control"] = "no-cache"
+            return resp
+
+    app.mount("/", _FrontendFiles(directory=str(_dist), html=True), name="frontend")
 
 
 if __name__ == "__main__":

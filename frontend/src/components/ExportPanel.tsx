@@ -2,7 +2,9 @@
 import React, { useState, useEffect } from 'react';
 import { StoryboardFrame, ExportStatus } from '../types';
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:8000';
+// Same-origin by default: the backend serves this app. Never fall back to localhost —
+// on a deployed site that would point at the visitor's own computer.
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
 
 interface Props {
   frames: StoryboardFrame[];
@@ -25,16 +27,34 @@ export const ExportPanel: React.FC<Props> = ({ frames }) => {
   // Poll status
   useEffect(() => {
     if (!status || status.status === 'completed' || status.status === 'failed') return;
+    let misses = 0;
     const id = setInterval(async () => {
       try {
         const r = await fetch(`${BACKEND_URL}/api/export/status/${status.task_id}`);
+        if (r.status === 404) {
+          // The server restarted (free hosts sleep) and forgot the job — stop polling.
+          clearInterval(id);
+          setStatus(null);
+          setIsExporting(false);
+          setError('The server restarted and lost this export. Please click Export again.');
+          return;
+        }
+        if (!r.ok) throw new Error(`status ${r.status}`);
+        misses = 0;
         const data: ExportStatus = await r.json();
         setStatus(data);
         if (data.status === 'completed' || data.status === 'failed') {
           setIsExporting(false);
           clearInterval(id);
         }
-      } catch {}
+      } catch {
+        // Network blips are fine; give up after ~1 minute of failures.
+        if (++misses >= 30) {
+          clearInterval(id);
+          setIsExporting(false);
+          setError('Lost contact with the server while exporting. Please try again.');
+        }
+      }
     }, 2000);
     return () => clearInterval(id);
   }, [status]);
@@ -57,8 +77,10 @@ export const ExportPanel: React.FC<Props> = ({ frames }) => {
         body: JSON.stringify(payload),
       });
       if (!r.ok) {
-        const err = await r.text();
-        throw new Error(`Export failed: ${err}`);
+        if (r.status === 429) throw new Error('Too many exports right now — please wait a minute and try again.');
+        let detail = '';
+        try { detail = (await r.json()).detail; } catch { detail = await r.text(); }
+        throw new Error(`Export failed: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
       }
       const data: ExportStatus = await r.json();
       setStatus(data);
@@ -79,14 +101,8 @@ export const ExportPanel: React.FC<Props> = ({ frames }) => {
 
       {backendOnline === false && (
         <div className="alert alert--warn">
-          ⚠️ Backend server not detected at <code>{BACKEND_URL}</code>.
-          <br />
-          Run: <code>cd backend && python3 main.py</code>
+          ⚠️ Can't reach the video server right now. It may be waking up — wait a minute and reload the page.
         </div>
-      )}
-
-      {backendOnline === true && (
-        <div className="alert alert--success">✓ Backend online</div>
       )}
 
       <p className="export-desc">

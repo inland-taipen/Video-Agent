@@ -21,6 +21,21 @@ from .http import ProviderError, post
 CHUNK_SECONDS = 600
 
 
+def read_upload_limited(upload, max_bytes: int) -> bytes:
+    """Read a FastAPI UploadFile in chunks, stopping as soon as it exceeds max_bytes.
+
+    Raises ValueError when too large, so a huge upload never sits whole in memory.
+    """
+    buf = bytearray()
+    while True:
+        chunk = upload.file.read(1024 * 1024)
+        if not chunk:
+            return bytes(buf)
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise ValueError(f"file larger than {max_bytes // (1024 * 1024)} MB")
+
+
 @dataclass
 class Segment:
     start: Optional[float]
@@ -109,14 +124,16 @@ class GroqWhisperSTT(STTProvider):
         data = {"model": config.whisper_model(), "response_format": "verbose_json", "temperature": "0"}
         if language_hint:
             data["language"] = language_hint.split("-")[0]
-        with open(path, "rb") as fh:
-            r = post(
-                self.URL,
-                headers={"Authorization": f"Bearer {config.groq_key()}"},
-                data=data,
-                files={"file": (path.name, fh, "audio/mpeg")},
-                timeout=300,
-            )
+        # Pass bytes, not an open file: `post` retries on 429/5xx, and a file
+        # object would already be at EOF on the retry (sending an empty upload).
+        audio = path.read_bytes()
+        r = post(
+            self.URL,
+            headers={"Authorization": f"Bearer {config.groq_key()}"},
+            data=data,
+            files={"file": (path.name, audio, "audio/mpeg")},
+            timeout=300,
+        )
         return r.json()
 
     def transcribe(self, audio_path: Path, language_hint: Optional[str] = None) -> Transcript:

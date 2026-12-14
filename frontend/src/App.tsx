@@ -192,7 +192,7 @@ export default function App() {
           {/* Error */}
           {error && (
             <div className="alert alert--error">
-              ❌ <strong>Pipeline Error:</strong> {error}
+              ❌ <strong>Couldn&apos;t create your storyboard.</strong> {error}
             </div>
           )}
 

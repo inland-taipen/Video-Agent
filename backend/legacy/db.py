@@ -160,6 +160,8 @@ def _run_single(sql: str, params: tuple, fetch: Optional[str]) -> Any:
     if not url:
         with tx() as c:
             cur = c.execute(sql, params)
+            if fetch == "count":
+                return cur.rowcount
             return cur.fetchone() if fetch == "one" else cur.fetchall() if fetch == "all" else None
     import psycopg
 
@@ -168,6 +170,8 @@ def _run_single(sql: str, params: tuple, fetch: Optional[str]) -> Any:
             with _pg_pool(url).connection() as conn:
                 conn.autocommit = True
                 cur = conn.execute(_pg_sql(sql), tuple(params))
+                if fetch == "count":
+                    return cur.rowcount
                 return cur.fetchone() if fetch == "one" else cur.fetchall() if fetch == "all" else None
         except psycopg.OperationalError:
             if attempt:
@@ -188,6 +192,11 @@ def all_rows(sql: str, params: tuple = ()) -> list[dict]:
 
 def execute(sql: str, params: tuple = ()) -> None:
     _run_single(sql, params, None)
+
+
+def execute_count(sql: str, params: tuple = ()) -> int:
+    """Run an UPDATE/DELETE and return how many rows it changed."""
+    return int(_run_single(sql, params, "count") or 0)
 
 
 def insert(table: str, row: dict[str, Any]) -> None:

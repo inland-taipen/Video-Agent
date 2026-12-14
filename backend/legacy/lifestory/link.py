@@ -1,9 +1,11 @@
 """Private story link — one secret URL for the subject themselves (Bio-per3's model).
 
 Opening /#/story/<token> shows the subject's own page: portrait, timeline and
-the life-story interview, with no account needed. The token only reaches that
-persona's interview (as the subject) and its finished biography — not the
-family's memories, recordings, members or conversations.
+the life-story interview, with no account needed. The token reaches that
+persona's interview (as the subject), its finished biography, its memories and
+recording audio, and "talk to the AI recreation" conversations started through
+the link. It does not reach the family member list or conversations that family
+members had through their own accounts. Treat the link like a password.
 
 Only a hash of the token is stored. The owner sees the link once; regenerating
 revokes the old link but keeps the same link account, so interviews carry on.
@@ -23,7 +25,7 @@ from .. import db
 from .. import routes as core
 from ..auth import CurrentUser, require_role
 from ..providers.http import ProviderError
-from ..providers.stt import STTUnavailable, transcribe_bytes_quick
+from ..providers.stt import STTUnavailable, read_upload_limited, transcribe_bytes_quick
 from ..storage import get_storage
 from . import routes as ls
 from . import store
@@ -161,10 +163,11 @@ def story_end(token: str, sid: str):
 
 
 @router.post("/story/{token}/stt")
-async def story_stt(token: str, file: UploadFile = File(...), language: Optional[str] = Form(None)):
+def story_stt(token: str, file: UploadFile = File(...), language: Optional[str] = Form(None)):
     p, _ = _resolve(token)
-    data = await file.read()
-    if len(data) > 20 * 1024 * 1024:
+    try:
+        data = read_upload_limited(file, 20 * 1024 * 1024)
+    except ValueError:
         raise HTTPException(413, "Audio clip too long")
     try:
         t = transcribe_bytes_quick(data, file.filename or "turn.webm", language or p["language"])

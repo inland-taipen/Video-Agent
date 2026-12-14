@@ -1,3 +1,7 @@
+"""Manual smoke test: queue an export on a RUNNING local server (python scripts/export_smoke.py).
+
+Not a pytest test — it lives outside tests/ and is not named test_* so pytest skips it.
+"""
 import requests
 import time
 

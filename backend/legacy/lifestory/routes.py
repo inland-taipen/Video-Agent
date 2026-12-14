@@ -259,14 +259,23 @@ def save_session_as_recording(s: dict) -> Optional[str]:
 
 @router.post("/interview/sessions/{sid}/end")
 def end_session(sid: str, user: dict = CurrentUser):
-    return end_interview(_session_or_404(sid, user))
+    s = _session_or_404(sid, user)
+    # Only the person running the interview, or an owner, may end it.
+    if s["user_id"] != user["id"] and require_role(s["persona_id"], user, "editor") != "owner":
+        raise HTTPException(403, "Only the person running this interview can end it")
+    return end_interview(s)
 
 
 def end_interview(s: dict) -> dict:
     sid = s["id"]
     if s["ended_at"]:
         return {"ok": True, "recording_id": s["recording_id"]}
-    db.execute("UPDATE interview_sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", (db.now(), sid))
+    # Claim the end atomically: if two "end" requests race, only one saves the recording.
+    changed = db.execute_count(
+        "UPDATE interview_sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", (db.now(), sid))
+    if not changed:
+        fresh = db.one("SELECT recording_id FROM interview_sessions WHERE id = ?", (sid,)) or {}
+        return {"ok": True, "recording_id": fresh.get("recording_id")}
     rid = save_session_as_recording(s)
     return {"ok": True, "recording_id": rid}
 

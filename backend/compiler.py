@@ -55,6 +55,7 @@ XFADE_MODES = {
 
 XFADE_DURATION = 0.5  # seconds
 IMAGE_TIMEOUT  = 60
+FFMPEG_TIMEOUT = int(os.getenv("FFMPEG_TIMEOUT", "900"))  # seconds for the main render
 W, H, FPS      = 1024, 576, 25
 
 
@@ -84,9 +85,13 @@ def _download_media(url: str, dest: Path, scene_num: int, media_type: str) -> Pa
             print(f"  [WARN] Scene {scene_num} base64 decode failed: {exc}")
         return _placeholder_image(dest, scene_num)
 
-    # Convert relative frontend proxy URLs to absolute backend URLs
-    if url.startswith("/"):
-        url = f"http://127.0.0.1:8000{url}"
+    # Only fetch this app's own image proxy. Any other URL comes straight from an
+    # unauthenticated request, so fetching it would let callers make the server
+    # request internal or arbitrary hosts (SSRF). The frontend sends data: URLs.
+    if not url.startswith("/api/image?"):
+        print(f"  [WARN] Scene {scene_num}: refusing non-local media URL — using placeholder")
+        return _placeholder_image(dest, scene_num)
+    url = f"http://127.0.0.1:{os.getenv('PORT', '8000')}{url}"
 
     try:
         r = requests.get(url, timeout=IMAGE_TIMEOUT, stream=True)
@@ -205,7 +210,7 @@ def _silent_audio(dest: Path, duration: float, ffmpeg: str) -> Path:
         [ffmpeg, "-y", "-f", "lavfi", "-i",
          f"anullsrc=r=44100:cl=mono:d={duration}",
          "-c:a", "aac", "-b:a", "64k", str(dest)],
-        capture_output=True, check=False
+        capture_output=True, check=False, timeout=120
     )
     return dest
 
@@ -275,7 +280,7 @@ def compile_video(
                 subprocess.run(
                     [ffmpeg_bin, "-y", "-i", str(mp3),
                      "-c:a", "aac", "-b:a", "64k", str(dest_aac)],
-                    capture_output=True, check=False
+                    capture_output=True, check=False, timeout=120
                 )
                 audio_paths.append(dest_aac if dest_aac.exists() else None)
             else:
@@ -435,7 +440,10 @@ def compile_video(
         ] + acodec_args + [str(output_path)]
 
         progress_cb(60, "Running FFmpeg…")
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=FFMPEG_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"FFmpeg took longer than {FFMPEG_TIMEOUT // 60} minutes — try fewer scenes")
         if result.returncode != 0:
             raise RuntimeError(
                 f"FFmpeg failed (exit {result.returncode}):\n{result.stderr[-1000:]}"
