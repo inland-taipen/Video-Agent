@@ -499,6 +499,15 @@ def _year_of(time_period: str, born: Optional[int]) -> Optional[int]:
     return None
 
 
+def _first_year(text: str, born: Optional[int]) -> Optional[int]:
+    """First plausible 4-digit year in free text (within their lifetime when we know it)."""
+    for m in _YEAR.finditer(text or ""):
+        y = int(m.group(1))
+        if not born or born <= y <= born + 110:
+            return y
+    return None
+
+
 @router.get("/personas/{persona_id}/timeline")
 def timeline(persona_id: str, user: dict = CurrentUser):
     """Memories and photos grouped by decade (best guess from each memory's time period)."""
@@ -513,7 +522,8 @@ def timeline(persona_id: str, user: dict = CurrentUser):
         return groups.setdefault(dec, {"decade": dec, "items": []})
 
     for m in load_memories(persona_id):
-        y = _year_of(m["time_period"], born)
+        # Prefer the extracted time period; otherwise an explicit year in the memory itself ("In 1972 I…").
+        y = _year_of(m["time_period"], born) or _first_year(f"{m['title']} {m['summary']} {m['excerpt']}", born)
         bucket(y)["items"].append({"kind": "memory", "year": y, "memory": public_memory(m)})
     for ph in db.all_rows("SELECT * FROM photos WHERE persona_id = ?", (persona_id,)):
         bucket(ph["year"])["items"].append({"kind": "photo", "year": ph["year"], "photo": _photo_out(ph)})
@@ -523,3 +533,12 @@ def timeline(persona_id: str, user: dict = CurrentUser):
     if None in groups:
         out.append(groups[None])
     return {"born": born, "decades": out}
+
+
+@router.get("/personas/{persona_id}/member-ids")
+def member_ids(persona_id: str, user: dict = CurrentUser):
+    """Joined members (for choosing who a special-day message is for)."""
+    require_role(persona_id, user, "editor")
+    return db.all_rows(
+        """SELECT u.id, u.name, m.relationship FROM persona_members m JOIN users u ON u.id = m.user_id
+           WHERE m.persona_id = ? ORDER BY u.name""", (persona_id,))

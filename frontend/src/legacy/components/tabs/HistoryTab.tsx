@@ -1,12 +1,14 @@
 // src/legacy/components/tabs/HistoryTab.tsx — the viewer's own past conversations.
 import React, { useEffect, useState } from 'react';
 import { api, ConversationSummary, Persona, Turn } from '../../api';
+import { SaveButton } from '../ChatScreen';
 import { ErrorNote, Spinner } from '../common';
 
 export function HistoryTab({ persona }: { persona: Persona }) {
   const [items, setItems] = useState<ConversationSummary[] | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[] | null>(null);
+  const [saved, setSaved] = useState<string[]>([]);
   const [error, setError] = useState('');
   const first = persona.name.split(' ')[0];
 
@@ -45,7 +47,10 @@ export function HistoryTab({ persona }: { persona: Persona }) {
                 <span className="lg-turn__who">{t.role === 'user' ? 'You' : `${first} (AI)`}</span>
                 <p>{t.text}</p>
                 {t.role === 'persona' && t.provider !== 'system' && (
-                  <span className="lg-small lg-muted">{t.grounded ? `Based on ${t.source_ids.length} recorded ${t.source_ids.length === 1 ? 'memory' : 'memories'}` : 'No matching recorded memory'}</span>
+                  <div className="lg-hturn__tools">
+                    <span className="lg-small lg-muted">{t.grounded ? `Based on ${t.source_ids.length} recorded ${t.source_ids.length === 1 ? 'memory' : 'memories'}` : 'No matching recorded memory'}</span>
+                    <SaveButton turnId={t.id} saved={saved.includes(t.id)} onSaved={() => setSaved((x) => [...x, t.id])} />
+                  </div>
                 )}
               </div>
             ))}

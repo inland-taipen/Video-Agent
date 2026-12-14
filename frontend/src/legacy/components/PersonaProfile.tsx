@@ -1,6 +1,6 @@
 // src/legacy/components/PersonaProfile.tsx — a persona's profile page + tabs.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Camera, Phone, Pencil } from 'lucide-react';
+import { ArrowLeft, Camera, MessageSquareText, Phone, Pencil } from 'lucide-react';
 import { api, Capabilities, lifeSpan, Persona, User } from '../api';
 import { CallScreen } from '../call/CallScreen';
 import { go } from '../nav';
@@ -10,11 +10,15 @@ import { FamilyTab } from './tabs/FamilyTab';
 import { HistoryTab } from './tabs/HistoryTab';
 import { LifeStoryTab } from './tabs/LifeStoryTab';
 import { MemoriesTab } from './tabs/MemoriesTab';
+import { MomentsTab } from './tabs/MomentsTab';
+import { OccasionsTab } from './tabs/OccasionsTab';
+import { TimelineTab } from './tabs/TimelineTab';
 import { RecordingsTab } from './tabs/RecordingsTab';
 
 const TABS: [string, string][] = [
-  ['memories', 'Memories'], ['recordings', 'Recordings'], ['lifestory', 'Life story'], ['family', 'Family access'],
-  ['history', 'Past conversations'], ['about', 'Consent & voice'],
+  ['memories', 'Memories'], ['timeline', 'Timeline'], ['moments', 'Moments'], ['recordings', 'Recordings'],
+  ['lifestory', 'Life story'], ['days', 'Special days'], ['family', 'Family'], ['history', 'My chats'],
+  ['about', 'Settings'],
 ];
 
 interface Props { id: string; tab: string; inCall: boolean; caps: Capabilities | null; user: User }
@@ -85,6 +89,9 @@ export function PersonaProfile({ id, tab, inCall, caps, user }: Props) {
             <button className="lg-btn lg-btn--call lg-btn--lg" onClick={() => go(`/p/${p.id}/call`)}>
               <Phone size={20} /> Start voice conversation
             </button>
+            <button className="lg-btn lg-btn--ghost" onClick={() => go(`/p/${p.id}/chat`)}>
+              <MessageSquareText size={18} /> Chat by typing
+            </button>
             <span className="lg-small lg-muted">An AI recreation, built only from recorded memories.</span>
           </div>
         </div>
@@ -100,6 +107,9 @@ export function PersonaProfile({ id, tab, inCall, caps, user }: Props) {
 
       <div className="lg-tabpanel" role="tabpanel">
         {tab === 'memories' && <MemoriesTab persona={p} />}
+        {tab === 'timeline' && <TimelineTab persona={p} />}
+        {tab === 'moments' && <MomentsTab persona={p} />}
+        {tab === 'days' && <OccasionsTab persona={p} />}
         {tab === 'recordings' && <RecordingsTab persona={p} caps={caps} onChange={load} />}
         {tab === 'lifestory' && <LifeStoryTab persona={p} />}
         {tab === 'family' && <FamilyTab persona={p} user={user} />}

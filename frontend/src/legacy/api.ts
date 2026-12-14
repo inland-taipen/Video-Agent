@@ -52,7 +52,32 @@ export interface VoiceStatus {
   candidates: { id: string; title: string; duration_sec: number | null; speaker_mode: string }[];
 }
 
-export interface Member { email: string | null; role: Role; relationship: string; joined: number; name: string | null }
+export interface InviteInfo { persona_name: string; role: Role; relationship: string; invited_by: string | null; already_joined: boolean }
+
+export interface Moment {
+  id: string; question: string; text: string; note: string; saved_by: string | null; mine: boolean; can_delete: boolean;
+  created_at: string; source_ids: string[];
+}
+
+export interface Occasion {
+  id: string; persona_id: string; persona_name?: string; title: string; month: number; day: number;
+  for_user_id: string | null; for_name: string | null; message: string; created_by: string | null; created_at: string;
+  memory: { id: string; title: string; summary: string; excerpt: string; recording_id: string | null; start_sec: number | null; end_sec: number | null } | null;
+}
+
+export interface Photo { id: string; caption: string; year: number | null; memory_id: string | null; uploaded_by: string | null; created_at: string }
+
+export interface TimelineItem { kind: 'memory' | 'photo'; year: number | null; memory?: Memory; photo?: Photo }
+export interface Timeline { born: number | null; decades: { decade: number | null; items: TimelineItem[] }[] }
+
+export interface WeeklyQuestion { id: number; question: string; section: string; week: string; answered: boolean; title: string }
+
+/** Local date as YYYY-MM-DD (special days and the weekly question follow the visitor's calendar). */
+export function localDate(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export interface Member { email: string | null; role: Role; relationship: string; joined: number | boolean; name: string | null }
 
 export interface Capabilities {
   speech_to_text: { provider: string | null; status: string };
@@ -196,7 +221,29 @@ export const api = {
   deleteMemory: (mid: string) => req('DELETE', `/memories/${mid}`),
 
   members: (pid: string) => req<Member[]>('GET', `/personas/${pid}/members`),
-  addMember: (pid: string, body: { email: string; role: Role; relationship: string }) => req<{ joined: boolean }>('POST', `/personas/${pid}/members`, body),
+  addMember: (pid: string, body: { email: string; role: Role; relationship: string }) =>
+    req<{ joined: boolean; email: string; invite_token: string }>('POST', `/personas/${pid}/members`, body),
+  reissueInvite: (pid: string, email: string) => req<{ token: string }>('POST', `/personas/${pid}/members/${encodeURIComponent(email)}/invite-link`),
+  invite: (token: string) => req<InviteInfo>('GET', `/invites/${encodeURIComponent(token)}`),
+  acceptInvite: (token: string) => req<{ persona_id: string }>('POST', `/invites/${encodeURIComponent(token)}/accept`),
+  deleteAccount: (password: string) => req('POST', '/auth/delete-account', { password }),
+
+  moments: (pid: string) => req<Moment[]>('GET', `/personas/${pid}/moments`),
+  saveMoment: (turn_id: string, note = '') => req<{ id: string; already_saved: boolean }>('POST', '/moments', { turn_id, note }),
+  deleteMoment: (id: string) => req('DELETE', `/moments/${id}`),
+
+  occasions: (pid: string) => req<Occasion[]>('GET', `/personas/${pid}/occasions`),
+  addOccasion: (pid: string, body: { title: string; month: number; day: number; for_user_id?: string | null; memory_id?: string | null; message: string }) =>
+    req<Occasion>('POST', `/personas/${pid}/occasions`, body),
+  deleteOccasion: (id: string) => req('DELETE', `/occasions/${id}`),
+  today: () => req<Occasion[]>('GET', `/me/today?date=${localDate()}`),
+
+  photos: (pid: string) => req<Photo[]>('GET', `/personas/${pid}/photos`),
+  addPhoto: (pid: string, form: FormData) => req<Photo>('POST', `/personas/${pid}/photos`, form),
+  editPhoto: (id: string, body: { caption?: string; year?: number | null }) => req<Photo>('PATCH', `/photos/${id}`, body),
+  deletePhoto: (id: string) => req('DELETE', `/photos/${id}`),
+  timeline: (pid: string) => req<Timeline>('GET', `/personas/${pid}/timeline`),
+  weekly: (pid: string) => req<{ weekly: WeeklyQuestion | null }>('GET', `/personas/${pid}/weekly?date=${localDate()}`),
   changeMember: (pid: string, email: string, role: Role) => req('PATCH', `/personas/${pid}/members/${encodeURIComponent(email)}`, { role }),
   removeMember: (pid: string, email: string) => req('DELETE', `/personas/${pid}/members/${encodeURIComponent(email)}`),
 
@@ -221,6 +268,8 @@ export const api = {
   cloneVoice: (pid: string, form: FormData) => req<Persona>('POST', `/personas/${pid}/voice/clone`, form),
   removeVoice: (pid: string) => req<Persona>('DELETE', `/personas/${pid}/voice`),
 
+  memberIds: (pid: string) => req<{ id: string; name: string; relationship: string }[]>('GET', `/personas/${pid}/member-ids`),
+
   storyLink: (pid: string) => req<{ active: boolean; created_at: string | null }>('GET', `/personas/${pid}/story-link`),
   createStoryLink: (pid: string) => req<{ token: string; created_at: string }>('POST', `/personas/${pid}/story-link`),
   revokeStoryLink: (pid: string) => req('DELETE', `/personas/${pid}/story-link`),
@@ -238,6 +287,17 @@ export async function fetchBlobUrl(path: string, signal?: AbortSignal): Promise<
   const res = await fetch(url(path), { headers: headers(), signal });
   if (!res.ok) await fail(res);
   return URL.createObjectURL(await res.blob());
+}
+
+/** Download an authenticated file (e.g. the legacy export zip) and save it with the given name. */
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const res = await fetch(url(path), { headers: headers() });
+  if (!res.ok) await fail(res);
+  const href = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = href; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 10_000);
 }
 
 /** POST for server-side voice synthesis (only for non-browser voice providers). */
@@ -338,6 +398,8 @@ export const storyApi = {
   end: (t: string, sid: string) => storyReq<{ ok: boolean; recording_id: string | null }>(t, 'POST', `/sessions/${sid}/end`, {}),
   share: (t: string, form: FormData) => storyReq<{ id: string; title: string }>(t, 'POST', '/recordings', form),
   shared: (t: string) => storyReq<SharedItem[]>(t, 'GET', '/recordings'),
+  weekly: (t: string) => storyReq<{ weekly: WeeklyQuestion | null }>(t, 'GET', `/weekly?date=${localDate()}`),
+  answerWeekly: (t: string, form: FormData) => { form.append('date', localDate()); return storyReq<{ id: string; title: string }>(t, 'POST', '/weekly', form); },
   pastSessions: (t: string) => storyReq<InterviewSession[]>(t, 'GET', '/sessions'),
   stt: (t: string, blob: Blob) => {
     const f = new FormData();

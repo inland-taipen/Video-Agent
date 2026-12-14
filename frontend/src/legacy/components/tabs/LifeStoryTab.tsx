@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, Check, Download, Mic, RefreshCw, Send, Square, Trash2, X } from 'lucide-react';
 import {
-  api, Biography, CoverageStats, InterviewSession, InterviewTurn, LifeStory, Persona, StoryThread,
+  api, Biography, CoverageStats, InterviewSession, InterviewTurn, LifeStory, Persona, StoryThread, WeeklyQuestion,
 } from '../../api';
 import { go } from '../../nav';
 import { ErrorNote, Spinner } from '../common';
@@ -33,6 +33,7 @@ export function LifeStoryTab({ persona }: { persona: Persona }) {
 
   return (
     <div className="lg-stack">
+      {!persona.passed && <FamilyWeekly persona={persona} />}
       <CoverageBar stats={story.coverage.stats} sessions={story.sessions.length} threads={story.threads.length} />
       <div className="lg-subtabs" role="tablist">
         {views.map(([v, label]) => (
@@ -471,5 +472,34 @@ function StoryLinkCard({ persona }: { persona: Persona }) {
         {status?.active && <button className="lg-btn lg-btn--ghost lg-btn--sm" onClick={revoke}>Turn off link</button>}
       </div>
     </div>
+  );
+}
+
+/** Family view of this week's question, ready to send to the parent (they answer on their private story link). */
+function FamilyWeekly({ persona }: { persona: Persona }) {
+  const [w, setW] = useState<WeeklyQuestion | null>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { api.weekly(persona.id).then((r) => setW(r.weekly)).catch(() => setW(null)); }, [persona.id]);
+  if (!w) return null;
+  const first = persona.name.split(' ')[0];
+  const msg = `This week's question for your life story: "${w.question}" — answer it on your story page (the private link we shared), by writing or speaking. No rush!`;
+  return (
+    <section className="lg-card lg-weekly">
+      <div>
+        <p className="lg-small lg-muted">This week’s question for {first} · {w.section}</p>
+        <p className="lg-weekly__q">“{w.question}”</p>
+        <p className="lg-small">{w.answered
+          ? <span className="lg-pill lg-pill--ok">{first} answered it this week</span>
+          : <>It appears at the top of {first}’s private story page. Send a reminder:</>}</p>
+      </div>
+      {!w.answered && (
+        <div className="lg-actions">
+          <a className="lg-btn lg-btn--ghost lg-btn--sm" href={`https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+          <button className="lg-btn lg-btn--ghost lg-btn--sm" onClick={async () => { try { await navigator.clipboard.writeText(msg); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* ignore */ } }}>
+            {copied ? 'Copied' : 'Copy message'}
+          </button>
+        </div>
+      )}
+    </section>
   );
 }

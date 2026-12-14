@@ -4,7 +4,7 @@
 // only reaches this person's interview and finished biography.
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Check, FileAudio, History, Library, MessageCircle, Mic, PenLine, Phone, Send, Share2, Square, X } from 'lucide-react';
-import { api, Capabilities, InterviewSession, InterviewTurn, Persona, setStoryToken, SharedItem, StoryPageData, storyApi } from '../api';
+import { api, Capabilities, InterviewSession, InterviewTurn, Persona, setStoryToken, SharedItem, StoryPageData, storyApi, WeeklyQuestion } from '../api';
 import { CallScreen } from '../call/CallScreen';
 import { HistoryTab } from '../components/tabs/HistoryTab';
 import { MemoriesTab } from '../components/tabs/MemoriesTab';
@@ -113,9 +113,12 @@ export default function StoryPage({ token }: { token: string }) {
           <Interview token={token} session={session} turns={turns} setTurns={setTurns} firstName={data.name.split(' ')[0]}
                      onEnded={() => { setSession(null); setTurns([]); setDone(true); load(); }} />
         ) : (
+          <>
+          <WeeklyCard token={token} firstName={data.name.split(' ')[0]} onAnswered={() => { load(); loadPersona(); }} />
           <Welcome data={data} fullName={fullName} started={started} done={done} token={token}
                    onStart={(s) => { setSession(s); setTurns(s.turns || []); setDone(false); }}
                    onRead={() => setReading(true)} />
+          </>
         )}
       </main>
     </div>
@@ -450,5 +453,56 @@ function TalkToAI({ persona, onStart }: { persona: Persona | null; onStart: () =
         </div>
       )}
     </div>
+  );
+}
+
+function WeeklyCard({ token, firstName, onAnswered }: { token: string; firstName: string; onAnswered: () => void }) {
+  const [w, setW] = useState<WeeklyQuestion | null>(null);
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<'write' | 'record'>('write');
+  const [text, setText] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const load = () => storyApi.weekly(token).then((r) => setW(r.weekly)).catch(() => setW(null));
+  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [token]);
+  if (!w) return null;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError('');
+    const f = new FormData();
+    f.append('question_id', String(w.id));
+    if (mode === 'write') f.append('text', text); else if (file) f.append('file', file);
+    try { await storyApi.answerWeekly(token, f); setText(''); setFile(null); setOpen(false); await load(); onAnswered(); }
+    catch (err) { setError((err as Error).message); }
+    setBusy(false);
+  };
+
+  return (
+    <section className="lg-card st-weekly">
+      <p className="st-weekly__label">This week’s question · {w.section}</p>
+      <p className="st-weekly__q">{w.question}</p>
+      {w.answered && !open ? (
+        <p className="lg-small"><span className="lg-pill lg-pill--ok">Answered — thank you, {firstName}</span> A new question comes next week.</p>
+      ) : !open ? (
+        <button className="lg-btn lg-btn--primary" onClick={() => setOpen(true)}>Answer this one</button>
+      ) : (
+        <form className="lg-form" onSubmit={submit}>
+          <div className="lg-subtabs">
+            <button type="button" className={`lg-chip ${mode === 'write' ? 'is-active' : ''}`} onClick={() => setMode('write')}><PenLine size={14} /> Write</button>
+            <button type="button" className={`lg-chip ${mode === 'record' ? 'is-active' : ''}`} onClick={() => setMode('record')}><Mic size={14} /> Speak</button>
+          </div>
+          {mode === 'write'
+            ? <textarea className="lg-input" rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder="Take your time — a few sentences is plenty." />
+            : <MemoRecorder onRecorded={setFile} />}
+          <ErrorNote message={error} />
+          <div className="lg-actions">
+            <button className="lg-btn lg-btn--primary" disabled={busy || (mode === 'write' ? !text.trim() : !file)}>{busy ? <Spinner label="Sending…" /> : 'Send answer'}</button>
+            <button type="button" className="lg-btn lg-btn--ghost" onClick={() => setOpen(false)}>Later</button>
+          </div>
+        </form>
+      )}
+    </section>
   );
 }

@@ -605,3 +605,13 @@ h1,h2,h3,h4,h5,h6{font-family:'Outfit',sans-serif;letter-spacing:-.01em}
 .section-link:hover{color:var(--text-1)}
 .section-link--active{background:#fff;color:var(--text-1);box-shadow:var(--shadow-xs)}
 @media (max-width:760px){.header-badges{display:none}}
+/* Small phones: keep the header on one line (no overlap with page content) */
+@media (max-width:600px){
+  .app-header{padding:0 12px}
+  .header-sub{display:none}
+  .header-title{font-size:16px;white-space:nowrap}
+  .logo-icon{font-size:22px}
+  .header-logo{gap:8px;min-width:0}
+  .section-link{padding:6px 10px;font-size:.8rem}
+}
+@media (max-width:380px){ .header-title{display:none} }

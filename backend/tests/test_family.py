@@ -222,3 +222,10 @@ def test_question_of_the_week(client):
     assert now["answered"] is False
     client.post(url, data={"question_id": now["id"], "text": "We lived near the station."})
     assert client.get(url).json()["weekly"]["answered"] is True
+
+
+def test_timeline_reads_years_from_memory_text():
+    from legacy.family import _first_year
+    assert _first_year("In 1972 I joined the railways", 1948) == 1972
+    assert _first_year("Born in 1890 grandfather; I married in 1974", 1948) == 1974  # outside lifetime skipped
+    assert _first_year("no years here", 1948) is None
