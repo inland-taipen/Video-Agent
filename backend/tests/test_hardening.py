@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from test_legacy import client, make_persona, signup  # noqa: F401 — fixtures/helpers
+from test_legacy import client, join, make_persona, signup  # noqa: F401 — fixtures/helpers
 
 
 @pytest.fixture()
@@ -12,6 +12,7 @@ def app_client(tmp_path, monkeypatch):
     for key in ("AICREDITS_API_KEY", "GROQ_API_KEY", "VITE_GROQ_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.setenv(key, "")
     monkeypatch.setenv("LEGACY_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEGACY_RESUME_ON_STARTUP", "0")
     import main
     main._hits.clear()
     return main, TestClient(main.app)
@@ -100,9 +101,8 @@ def test_ending_an_interview_twice_saves_one_recording(client):  # noqa: F811
 def test_only_the_interviewer_or_owner_can_end_a_session(client):  # noqa: F811
     ho = signup(client, "owner@example.com", "Asha")
     pid = make_persona(client, ho, passed=None).json()["id"]
-    client.post(f"/api/legacy/personas/{pid}/members", json={"email": "ed1@example.com", "role": "editor"}, headers=ho)
-    client.post(f"/api/legacy/personas/{pid}/members", json={"email": "ed2@example.com", "role": "editor"}, headers=ho)
-    h1, h2 = signup(client, "ed1@example.com", "One"), signup(client, "ed2@example.com", "Two")
+    h1 = join(client, ho, pid, "ed1@example.com", "One", "editor")
+    h2 = join(client, ho, pid, "ed2@example.com", "Two", "editor")
     sid = client.post(f"/api/legacy/personas/{pid}/interview/sessions", json={"speaker": "family"}, headers=h1).json()["session"]["id"]
     assert client.post(f"/api/legacy/interview/sessions/{sid}/end", json={}, headers=h2).status_code == 403
     assert client.post(f"/api/legacy/interview/sessions/{sid}/end", json={}, headers=ho).status_code == 200

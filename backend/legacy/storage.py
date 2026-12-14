@@ -9,6 +9,7 @@ implements the same four methods and is selected with LEGACY_STORAGE=<name>
 from __future__ import annotations
 
 import os
+import uuid
 import re
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -131,11 +132,15 @@ class SupabaseStorage(StorageBackend):
             if r.status_code >= 400:
                 raise RuntimeError(f"Storage download failed: HTTP {r.status_code} {r.text[:200]}")
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(path.suffix + ".part")
-            with open(tmp, "wb") as fh:
-                for chunk in r.iter_content(1024 * 1024):
-                    fh.write(chunk)
-            os.replace(tmp, path)
+            # Unique temp name: two requests may download the same file at once.
+            tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.part")
+            try:
+                with open(tmp, "wb") as fh:
+                    for chunk in r.iter_content(1024 * 1024):
+                        fh.write(chunk)
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
         return path
 
     def exists(self, key: str) -> bool:

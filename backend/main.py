@@ -1348,6 +1348,9 @@ app.include_router(lifestory_router)
 from legacy.lifestory.link import router as story_link_router  # noqa: E402
 
 app.include_router(story_link_router)
+from legacy.family import router as family_router  # noqa: E402
+
+app.include_router(family_router)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

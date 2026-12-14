@@ -8,6 +8,7 @@ Bio-per3 equivalents:
 """
 from __future__ import annotations
 
+import os
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -354,7 +355,18 @@ def resume_pending() -> None:
                     time.sleep(2 * (attempt + 1))
                     continue
                 print(f"  [WARN] Legacy: could not reset interrupted biographies — database unreachable? {exc!s:.300}")
-    threading.Thread(target=_go, daemon=True, name="lifestory-resume").start()
+    if os.getenv("LEGACY_RESUME_ON_STARTUP", "1") != "0":  # tests turn this off
+        threading.Thread(target=_go, daemon=True, name="lifestory-resume").start()
 
 
 router.on_startup.append(resume_pending)
+
+
+@router.get("/personas/{persona_id}/weekly")
+def weekly_for_family(persona_id: str, date: str = "", user: dict = CurrentUser):
+    """This week's question for the subject (family view, so they can remind them)."""
+    from .link import weekly_question
+
+    require_role(persona_id, user, "listener")
+    p = db.one("SELECT * FROM personas WHERE id = ?", (persona_id,))
+    return {"weekly": weekly_question(p, date or None) if p else None}

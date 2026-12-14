@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from test_legacy import STORY, client, make_persona, signup, wait_status  # noqa: F401 — fixtures/helpers
+from test_legacy import STORY, client, join, make_persona, signup, wait_status  # noqa: F401 — fixtures/helpers
 
 
 def setup_persona(c, **kw):
@@ -202,9 +202,7 @@ def test_biography_uses_interview_and_family_memories(client, monkeypatch):
 
 def test_roles_listeners_read_only_and_outsiders_404(client):
     h, pid = setup_persona(client)
-    client.post(f"/api/legacy/personas/{pid}/members", json={"email": "kid@example.com", "role": "listener",
-                                                             "relationship": "grandson"}, headers=h)
-    hl = signup(client, "kid@example.com", "Kid")
+    hl = join(client, h, pid, "kid@example.com", "Kid", "listener", "grandson")
     ho = signup(client, "stranger@example.com", "Stranger")
     assert client.get(f"/api/legacy/personas/{pid}/lifestory", headers=hl).status_code == 200
     assert client.post(f"/api/legacy/personas/{pid}/interview/sessions", json={}, headers=hl).status_code == 403
@@ -243,9 +241,7 @@ def test_private_story_link_opens_only_the_subjects_interview(client):
     client.get(f"/api/legacy/personas/{pid}/lifestory", headers=h)  # creates the life_story row
     db.update("life_story", "persona_id", pid, {"page": '{"pull_quote": "A builder."}'})
 
-    other = signup(client, "editor@example.com", "Ed")
-    client.post(f"/api/legacy/personas/{pid}/members", json={"email": "editor@example.com", "role": "editor",
-                                                             "relationship": "son"}, headers=h)
+    other = join(client, h, pid, "editor@example.com", "Ed", "editor", "son")
     assert client.post(f"/api/legacy/personas/{pid}/story-link", headers=other).status_code == 403  # owners only
     token = client.post(f"/api/legacy/personas/{pid}/story-link", headers=h).json()["token"]
     assert client.get(f"/api/legacy/personas/{pid}/story-link", headers=h).json()["active"] is True

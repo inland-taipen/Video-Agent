@@ -242,3 +242,57 @@ CREATE TABLE IF NOT EXISTS story_links (
     revoked_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_story_links_persona ON story_links(persona_id);
+
+-- Invite links: a family member gets access by opening a secret, single-use link
+-- (emails are never verified, so an email address alone must not grant access).
+CREATE TABLE IF NOT EXISTS invites (
+    token        TEXT PRIMARY KEY,
+    persona_id   TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+    email        TEXT NOT NULL,                 -- persona_members.email of the pending row
+    created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_invites_member ON invites(persona_id, email);
+
+-- Answers the family saved from conversations ("moments"), shared with all members.
+CREATE TABLE IF NOT EXISTS moments (
+    id          TEXT PRIMARY KEY,
+    persona_id  TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+    question    TEXT NOT NULL DEFAULT '',
+    text        TEXT NOT NULL,
+    source_ids  TEXT NOT NULL DEFAULT '[]',
+    note        TEXT NOT NULL DEFAULT '',
+    saved_by    TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_moments_persona ON moments(persona_id);
+
+-- Special days (birthdays, anniversaries): on that date the family sees a message
+-- made of the person's own recorded words (a memory) and/or a note.
+CREATE TABLE IF NOT EXISTS occasions (
+    id           TEXT PRIMARY KEY,
+    persona_id   TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    month        INTEGER NOT NULL,
+    day          INTEGER NOT NULL,
+    for_user_id  TEXT REFERENCES users(id) ON DELETE CASCADE,   -- NULL = whole family
+    memory_id    TEXT REFERENCES memories(id) ON DELETE SET NULL,
+    message      TEXT NOT NULL DEFAULT '',
+    created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_occasions_persona ON occasions(persona_id);
+
+-- Family photos, optionally dated and linked to a memory (for the timeline).
+CREATE TABLE IF NOT EXISTS photos (
+    id           TEXT PRIMARY KEY,
+    persona_id   TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+    storage_key  TEXT NOT NULL,
+    mime_type    TEXT NOT NULL DEFAULT 'image/jpeg',
+    caption      TEXT NOT NULL DEFAULT '',
+    year         INTEGER,
+    memory_id    TEXT REFERENCES memories(id) ON DELETE SET NULL,
+    uploaded_by  TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_photos_persona ON photos(persona_id);

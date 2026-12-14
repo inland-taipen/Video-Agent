@@ -29,6 +29,7 @@ def client(tmp_path, monkeypatch):
     for key in ("GROQ_API_KEY", "VITE_GROQ_API_KEY", "GEMINI_API_KEY", "ELEVENLABS_API_KEY"):
         monkeypatch.setenv(key, "")
     monkeypatch.setenv("LEGACY_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEGACY_RESUME_ON_STARTUP", "0")
     # Default: SQLite in tmp_path. Set LEGACY_TEST_DATABASE_URL to run the same suite on Postgres.
     pg_url = os.getenv("LEGACY_TEST_DATABASE_URL", "")
     monkeypatch.setenv("DATABASE_URL", pg_url)
@@ -48,6 +49,8 @@ def client(tmp_path, monkeypatch):
     app.include_router(lifestory_router)
     from legacy.lifestory.link import router as story_link_router
     app.include_router(story_link_router)
+    from legacy.family import router as family_router
+    app.include_router(family_router)
     with TestClient(app) as c:
         yield c
     storage._backend = None
@@ -57,6 +60,16 @@ def signup(c, email, name="Asha"):
     r = c.post("/api/legacy/auth/register", json={"email": email, "name": name, "password": "correct horse"})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def join(c, owner_h, pid, email, name="Member", role="listener", relationship=""):
+    """Invite someone and have them accept the invite link (the only way to get access)."""
+    r = c.post(f"/api/legacy/personas/{pid}/members", headers=owner_h,
+               json={"email": email, "role": role, "relationship": relationship})
+    assert r.status_code == 200, r.text
+    h = signup(c, email, name)
+    assert c.post(f"/api/legacy/invites/{r.json()['invite_token']}/accept", headers=h).status_code == 200
+    return h
 
 
 def make_persona(c, h, **kw):
@@ -164,11 +177,14 @@ def test_family_access_roles(client):
     assert client.get(f"/api/legacy/personas/{pid}", headers=stranger).status_code == 404
     assert client.post(f"/api/legacy/personas/{pid}/conversations", headers=stranger).status_code == 404
 
-    # invite before the cousin has an account → claimed on sign-up
+    # invite → nothing happens on sign-up alone (emails aren't verified); the link grants access
     r = client.post(f"/api/legacy/personas/{pid}/members", headers=owner,
                     json={"email": "Cousin@Example.com", "role": "listener", "relationship": "grandson"})
     assert r.status_code == 200 and r.json()["joined"] is False
     cousin = signup(client, "cousin@example.com", "Ravi")
+    assert client.get("/api/legacy/personas", headers=cousin).json() == []
+    assert client.get(f"/api/legacy/invites/{r.json()['invite_token']}").json()["persona_name"] == "Ramesh Kulkarni"
+    assert client.post(f"/api/legacy/invites/{r.json()['invite_token']}/accept", headers=cousin).status_code == 200
     assert [p["id"] for p in client.get("/api/legacy/personas", headers=cousin).json()] == [pid]
 
     # listener: can talk, cannot upload, cannot manage members, can't see emails

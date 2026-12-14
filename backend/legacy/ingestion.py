@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import os
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -58,7 +59,8 @@ def resume_pending() -> None:
                     time.sleep(2 * (attempt + 1))
                     continue
                 print(f"  [WARN] Legacy: could not resume pending recordings — database unreachable? {exc!s:.300}")
-    threading.Thread(target=_go, daemon=True, name="legacy-resume").start()
+    if os.getenv("LEGACY_RESUME_ON_STARTUP", "1") != "0":  # tests turn this off
+        threading.Thread(target=_go, daemon=True, name="legacy-resume").start()
 
 
 def _run(recording_id: str) -> None:

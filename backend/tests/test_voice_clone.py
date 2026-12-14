@@ -14,7 +14,7 @@ import pytest
 
 from legacy.providers import voice as voices
 from legacy.providers.http import ProviderError
-from test_legacy import client, make_persona, signup  # noqa: F401 — fixtures/helpers
+from test_legacy import client, join, make_persona, signup  # noqa: F401 — fixtures/helpers
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg needed to prepare voice samples")
 
@@ -138,8 +138,7 @@ def test_only_the_owner_can_clone_or_remove(client, tmp_path, monkeypatch, fake_
     monkeypatch.setenv("FISH_AUDIO_API_KEY", "fk")
     h, pid, rid = setup_persona(client, tmp_path)
     for role, email in (("editor", "ed@example.com"), ("listener", "li@example.com")):
-        client.post(f"/api/legacy/personas/{pid}/members", headers=h, json={"email": email, "role": role, "relationship": "cousin"})
-        other = signup(client, email, role)
+        other = join(client, h, pid, email, role, role, "cousin")
         assert clone(client, other, pid, recording_id=rid).status_code == 403
         assert client.delete(f"/api/legacy/personas/{pid}/voice", headers=other).status_code == 403
     stranger = signup(client, "x@example.com", "X")

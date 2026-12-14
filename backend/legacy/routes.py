@@ -66,7 +66,6 @@ def register(body: RegisterBody):
     uid = db.new_id()
     db.insert("users", {"id": uid, "email": email, "name": body.name.strip(),
                         "password_hash": auth.hash_password(body.password), "created_at": db.now()})
-    auth.claim_pending_invites(uid, email)
     return {"token": auth.create_session(uid), "user": {"id": uid, "email": email, "name": body.name.strip()}}
 
 
@@ -75,7 +74,6 @@ def login(body: LoginBody):
     u = db.one("SELECT * FROM users WHERE email = ?", (body.email.strip().lower(),))
     if not u or not auth.verify_password(body.password, u["password_hash"]):
         raise HTTPException(401, "Email or password is incorrect")
-    auth.claim_pending_invites(u["id"], u["email"])
     return {"token": auth.create_session(u["id"]), "user": _user_out(u)}
 
 
@@ -458,7 +456,7 @@ def delete_memory(memory_id: str, user: dict = CurrentUser):
 # ── Family access ────────────────────────────────────────────────────────────
 
 class MemberBody(BaseModel):
-    email: str = Field(max_length=200)
+    email: str = Field(default="", max_length=200)  # optional: a label for the owner; access comes from the link
     role: Role = "listener"
     relationship: str = Field(default="", max_length=60)
 
@@ -480,18 +478,22 @@ def list_members(persona_id: str, user: dict = CurrentUser):
 
 @router.post("/personas/{persona_id}/members")
 def add_member(persona_id: str, body: MemberBody, user: dict = CurrentUser):
+    """Create a pending membership plus a secret invite link. Access is granted only when someone
+    opens the link while signed in — never just because an account has the same email address
+    (emails aren't verified, so anyone could register with it)."""
+    from .family import new_invite, placeholder_email
+
     require_role(persona_id, user, "owner")
-    email = body.email.strip().lower()
+    email = (body.email or "").strip().lower() or placeholder_email()
     if not EMAIL.match(email):
-        raise HTTPException(400, "Please enter a valid email address")
+        raise HTTPException(400, "Please enter a valid email address (or leave it empty)")
     if db.one("SELECT 1 FROM persona_members WHERE persona_id = ? AND email = ?", (persona_id, email)):
-        raise HTTPException(409, "This person already has access")
-    existing = db.one("SELECT id FROM users WHERE email = ?", (email,))
+        raise HTTPException(409, "This person already has access or an invite")
     db.insert("persona_members", {
-        "persona_id": persona_id, "email": email, "user_id": existing["id"] if existing else None,
+        "persona_id": persona_id, "email": email, "user_id": None,
         "role": body.role, "relationship": body.relationship.strip(), "invited_by": user["id"], "created_at": db.now(),
     })
-    return {"ok": True, "joined": bool(existing)}
+    return {"ok": True, "joined": False, "email": email, "invite_token": new_invite(persona_id, email, user["id"])}
 
 
 class MemberPatch(BaseModel):

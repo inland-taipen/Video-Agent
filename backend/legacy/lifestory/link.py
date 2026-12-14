@@ -349,3 +349,55 @@ def story_speak(token: str, body: StoryMessage):
     except ProviderError as exc:
         raise HTTPException(502, f"The recreated voice is unavailable right now: {str(exc)[:200]}")
     return Response(audio, media_type=mime, headers={"X-AI-Generated": "true", "Cache-Control": "no-store"})
+
+
+# ── Question of the week ─────────────────────────────────────────────────────
+# One question per week (from the same 80-question map, skipping covered ones)
+# so a living parent can add to their story a little at a time.
+
+def weekly_question(p: dict, when: Optional[str] = None) -> Optional[dict]:
+    from datetime import date
+
+    from . import questions as qs
+    try:
+        d = date.fromisoformat(when) if when else date.today()
+    except ValueError:
+        d = date.today()
+    year, week, _ = d.isocalendar()
+    story = store.get_story(p)
+    pool = qs.next_questions(store.coverage(p["id"]), story["profile"])[:12]
+    if not pool:
+        return None
+    q = pool[(year * 53 + week) % len(pool)]
+    title = f"Question of the week: {q['skeleton']}"[:200]
+    week_start = date.fromisocalendar(year, week, 1).isoformat()
+    answered = db.one("SELECT 1 FROM recordings WHERE persona_id = ? AND title = ? AND created_at >= ?",
+                      (p["id"], title, week_start)) is not None
+    return {"id": q["id"], "question": q["skeleton"], "section": qs.SECTIONS[q["section"]],
+            "week": f"{year}-W{week:02d}", "answered": answered, "title": title}
+
+
+@router.get("/story/{token}/weekly")
+def story_weekly(token: str, date: str = ""):
+    p, _ = _resolve(token)
+    return {"weekly": weekly_question(p, date or None)}
+
+
+@router.post("/story/{token}/weekly")
+def story_weekly_answer(
+    token: str,
+    question_id: int = Form(...),
+    date: str = Form(""),
+    text: Optional[str] = Form(None, max_length=100_000),
+    file: Optional[UploadFile] = File(None),
+):
+    """Answer this week's question in writing or as a voice memo; it becomes a recording like any other."""
+    p, u = _resolve(token)
+    wq = weekly_question(p, date or None)
+    if not wq or wq["id"] != question_id:
+        raise HTTPException(409, "This week's question has changed — please reload the page.")
+    transcript = f"Question: {wq['question']}\n\nAnswer: {text.strip()}" if text and text.strip() else None
+    if transcript is None and (file is None or not file.filename):
+        raise HTTPException(400, "Write an answer or record one")
+    return core.create_recording(p["id"], u["id"], wq["title"], "solo", None,
+                                 "Answer to the question of the week (private story link).", transcript, file)
